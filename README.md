@@ -50,7 +50,7 @@ H. 帮助
 
 ### 节点管理
 
-- 管理订阅：查看、新增、启停、删除订阅，或直接打开 `settings.json`
+- 管理订阅：查看、新增、启停、删除订阅，修改拉取代理，立即刷新订阅，或直接打开 `settings.json`
 - 管理自建节点：编辑 `profiles/providers/personal.nodes.yaml`，或追加 YAML 节点片段
 
 ### 高级维护
@@ -90,6 +90,8 @@ H. 帮助
   默认启动模式，值为 `proxy` 或 `tun`
 - `app.systemProxyAuto`
   代理模式下是否自动联动 Windows 系统代理
+- `app.subscriptionProxy`
+  订阅默认拉取代理，默认是 `DIRECT`，也可以填 `自建节点` 或具体节点名
 - `subscriptions`
   订阅列表，支持多个订阅
 
@@ -125,6 +127,7 @@ proxies:
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action Help
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action Start
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action StartTun
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action RefreshProviders
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action Stop
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action Status
 ```
@@ -143,6 +146,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action
 1. 修改节点
 2. 直接重启 Mihomo，脚本会自动重新生成并检测配置
 
+### 订阅直连拉不下来时
+
+1. 进入“节点管理 -> 管理订阅”
+2. 先把“默认拉取代理”改成 `自建节点`，或把某个订阅的拉取代理单独改成具体自建节点名
+3. 如果 Mihomo 正在运行，直接执行“立即刷新订阅”
+4. 如果 Mihomo 没在运行，就先启动或重启后再刷新
+
 ### 订阅坏了但自建节点可用
 
 1. 保留订阅也可以
@@ -152,6 +162,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\mihomo-manager.ps1 -Action
 
 - UI 里订阅 `http = 0`
   说明订阅 provider 没拉到节点，不代表自建节点坏了
+- 订阅更新失败但自建节点可用
+  先把订阅拉取代理从 `DIRECT` 改成 `自建节点` 或具体自建节点，再执行“立即刷新订阅”
 - 节点“测速不可用”但实际能上网
   多半是 `url-test` 目标不适合当前线路，不等于节点彻底不可用
 - TUN 启动被拒绝

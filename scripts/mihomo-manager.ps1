@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Help', 'Init', 'Build', 'Test', 'Start', 'StartProxy', 'StartTun', 'Stop', 'Restart', 'Status', 'InstallUi', 'ToggleSystemProxy', 'SetModeProxy', 'SetModeTun')]
+    [ValidateSet('Menu', 'Help', 'Init', 'Build', 'Test', 'Start', 'StartProxy', 'StartTun', 'Stop', 'Restart', 'Status', 'InstallUi', 'ToggleSystemProxy', 'SetModeProxy', 'SetModeTun', 'RefreshProviders')]
     [string]$Action = 'Menu'
 )
 
@@ -119,6 +119,7 @@ function New-DefaultSettings {
             healthCheckUrl = 'https://www.gstatic.com/generate_204'
             healthCheckInterval = 300
             urlTestTolerance = 50
+            subscriptionProxy = 'DIRECT'
         }
         dns = [ordered]@{
             enable = $true
@@ -261,6 +262,29 @@ function Get-SubscriptionNameFromUrl {
     return ('subscription-{0}' -f $Index)
 }
 
+function Normalize-SubscriptionProxyName {
+    param(
+        [AllowNull()][string]$Value,
+        [string]$Default = 'DIRECT'
+    )
+    $result = if ($null -eq $Value) { '' } else { [string]$Value }
+    $result = $result.Trim()
+    if ([string]::IsNullOrWhiteSpace($result)) {
+        return $Default
+    }
+    return $result
+}
+
+function Get-SubscriptionDownloadProxy {
+    param(
+        [AllowNull()]$Subscription,
+        [hashtable]$Settings
+    )
+    $defaultProxy = Normalize-SubscriptionProxyName -Value ([string]$Settings.app.subscriptionProxy)
+    $value = [string](Get-SubscriptionField -Subscription $Subscription -Key 'downloadProxy')
+    return (Normalize-SubscriptionProxyName -Value $value -Default $defaultProxy)
+}
+
 function Normalize-Settings {
     param([hashtable]$Settings)
 
@@ -314,6 +338,11 @@ function Normalize-Settings {
         $changed = $true
     }
     $Settings.app.systemProxyAuto = [bool]$Settings.app.systemProxyAuto
+    $normalizedSubscriptionProxy = Normalize-SubscriptionProxyName -Value ([string]$Settings.app.subscriptionProxy)
+    if ([string]$Settings.app.subscriptionProxy -ne $normalizedSubscriptionProxy) {
+        $Settings.app.subscriptionProxy = $normalizedSubscriptionProxy
+        $changed = $true
+    }
 
     $normalizedSubscriptions = [System.Collections.Generic.List[hashtable]]::new()
     $index = 1
@@ -370,6 +399,7 @@ function Normalize-Settings {
         if ([string]::IsNullOrWhiteSpace($healthCheckUrl)) {
             $healthCheckUrl = [string]$Settings.app.healthCheckUrl
         }
+        $downloadProxy = Get-SubscriptionDownloadProxy -Subscription $subscription -Settings $Settings
 
         $normalizedSubscriptions.Add([ordered]@{
             name = $name
@@ -377,6 +407,7 @@ function Normalize-Settings {
             url = $url
             interval = $interval
             healthCheckUrl = $healthCheckUrl
+            downloadProxy = $downloadProxy
         })
         $index++
     }
@@ -449,6 +480,7 @@ function Get-ProviderDefinitions {
             Url = [string]$subscription.url
             Interval = $interval
             HealthCheckUrl = $healthCheckUrl
+            DownloadProxy = (Get-SubscriptionDownloadProxy -Subscription $subscription -Settings $Settings)
         })
     }
 
@@ -556,7 +588,7 @@ function Build-ProxyProvidersBlock {
             }
             $lines.Add("    url: $(Quote-Yaml $definition.Url)")
             $lines.Add("    interval: $($definition.Interval)")
-            $lines.Add("    proxy: 'DIRECT'")
+            $lines.Add("    proxy: $(Quote-Yaml ([string]$definition.DownloadProxy))")
             $lines.Add('    override:')
             $lines.Add("      additional-prefix: $(Quote-Yaml ("[{0}] " -f $displayName))")
             $lines.Add('      proxy-name:')
@@ -983,6 +1015,7 @@ function Start-Mihomo {
 
     Build-Config
     Test-ConfigFile
+    Test-ConfigFile
     $settings = Load-Settings
     Ensure-Directory -Path $Script:DataDir
     Ensure-Directory -Path $Script:ProviderCacheDir
@@ -1176,6 +1209,7 @@ function Show-Subscriptions {
         Write-Host ('    启用: {0}' -f $(if ($item.enabled) { '是' } else { '否' }))
         Write-Host ('    URL : {0}' -f $item.url)
         Write-Host ('    间隔: {0}s' -f $item.interval)
+        Write-Host ('    拉取: {0}' -f (Get-SubscriptionDownloadProxy -Subscription $item -Settings $settings))
         $index++
     }
 }
@@ -1196,6 +1230,8 @@ function Add-Subscription {
     if ([string]::IsNullOrWhiteSpace($healthCheckUrl)) {
         $healthCheckUrl = [string]$settings.app.healthCheckUrl
     }
+    $downloadProxy = Read-Host ('订阅拉取代理（默认 {0}，可填 DIRECT / 自建节点 / 指定节点名）' -f [string]$settings.app.subscriptionProxy)
+    $downloadProxy = Normalize-SubscriptionProxyName -Value $downloadProxy -Default ([string]$settings.app.subscriptionProxy)
 
     $settings.subscriptions = @($settings.subscriptions) + @(
         [ordered]@{
@@ -1204,6 +1240,7 @@ function Add-Subscription {
             url = $url
             interval = $interval
             healthCheckUrl = $healthCheckUrl
+            downloadProxy = $downloadProxy
         }
     )
     Save-Settings -Settings $settings
@@ -1244,6 +1281,111 @@ function Remove-Subscription {
     $settings.subscriptions = @($settings.subscriptions | Where-Object { $_.name -ne $target.name })
     Save-Settings -Settings $settings
     Write-Info ("订阅 [{0}] 已删除。" -f $target.name)
+}
+
+function Set-DefaultSubscriptionProxy {
+    $settings = Load-Settings
+    Write-Title '默认订阅拉取方式'
+    Write-Host ("当前默认拉取代理：{0}" -f [string]$settings.app.subscriptionProxy)
+    Write-Host '可填写 DIRECT / 自建节点 / 具体节点名。'
+    $value = Read-Host '请输入新的默认拉取代理'
+    $settings.app.subscriptionProxy = Normalize-SubscriptionProxyName -Value $value -Default 'DIRECT'
+    Save-Settings -Settings $settings
+    Write-Info ("默认订阅拉取代理已更新为：{0}" -f [string]$settings.app.subscriptionProxy)
+}
+
+function Edit-SubscriptionDownloadProxy {
+    $settings = Load-Settings
+    Show-Subscriptions
+    if (@($settings.subscriptions).Count -eq 0) {
+        return
+    }
+    $indexText = Read-Host '输入要修改拉取方式的序号'
+    $index = [int]$indexText
+    if ($index -lt 1 -or $index -gt @($settings.subscriptions).Count) {
+        Write-WarnLine '序号无效。'
+        return
+    }
+    $target = $settings.subscriptions[$index - 1]
+    $currentProxy = Get-SubscriptionDownloadProxy -Subscription $target -Settings $settings
+    Write-Host ("当前拉取代理：{0}" -f $currentProxy)
+    Write-Host '可填写 DIRECT / 自建节点 / 具体节点名。'
+    $value = Read-Host '请输入新的拉取代理'
+    $target.downloadProxy = Normalize-SubscriptionProxyName -Value $value -Default ([string]$settings.app.subscriptionProxy)
+    Save-Settings -Settings $settings
+    Write-Info ("订阅 [{0}] 的拉取代理已更新为：{1}" -f $target.name, $target.downloadProxy)
+}
+
+function Get-ControllerBaseUrl {
+    param([hashtable]$Settings)
+    $controller = [string]$Settings.app.externalController
+    $parts = $controller.Split(':', 2)
+    $hostName = if ($parts.Count -gt 0) { $parts[0] } else { '127.0.0.1' }
+    $port = if ($parts.Count -gt 1) { $parts[1] } else { '9090' }
+    if ($hostName -in @('0.0.0.0', '::', '[::]')) {
+        $hostName = '127.0.0.1'
+    }
+    return ('http://{0}:{1}' -f $hostName, $port)
+}
+
+function Get-ControllerHeaders {
+    param([hashtable]$Settings)
+    return @{ Authorization = "Bearer $([string]$Settings.app.secret)" }
+}
+
+function Reload-RunningConfig {
+    param([hashtable]$Settings)
+    $headers = Get-ControllerHeaders -Settings $Settings
+    $body = @{
+        path = (Convert-ToYamlPath $Script:ConfigPath)
+        payload = ''
+    } | ConvertTo-Json
+    Invoke-RestMethod -Uri ("{0}/configs?force=true" -f (Get-ControllerBaseUrl -Settings $Settings)) -Headers $headers -Method Put -ContentType 'application/json' -Body $body -TimeoutSec 15 | Out-Null
+}
+
+function Refresh-SubscriptionProviders {
+    Write-Title '立即刷新订阅'
+    $settings = Load-Settings
+    $definitions = @(
+        Get-ProviderDefinitions -Settings $settings |
+        Where-Object { $_.Type -eq 'http' }
+    )
+    if ($definitions.Count -eq 0) {
+        Write-WarnLine '当前没有启用中的 HTTP 订阅。'
+        return
+    }
+
+    Build-Config
+    $running = Get-RunningProcess
+    if (-not $running) {
+        Write-WarnLine 'Mihomo 当前未运行。配置已更新，请启动或重启后再拉取订阅。'
+        return
+    }
+
+    try {
+        Reload-RunningConfig -Settings $settings
+    } catch {
+        throw ("配置热重载失败：{0}" -f $_.Exception.Message)
+    }
+
+    $headers = Get-ControllerHeaders -Settings $settings
+    $baseUrl = Get-ControllerBaseUrl -Settings $settings
+    $updated = 0
+    foreach ($definition in $definitions) {
+        try {
+            Invoke-RestMethod -Uri ("{0}/providers/proxies/{1}" -f $baseUrl, [Uri]::EscapeDataString([string]$definition.Id)) -Headers $headers -Method Put -TimeoutSec 30 | Out-Null
+            Write-Info ("已触发订阅更新：{0}（通过 {1}）" -f [string]$definition.DisplayName, [string]$definition.DownloadProxy)
+            $updated++
+        } catch {
+            Write-WarnLine ("订阅 [{0}] 更新失败：{1}" -f [string]$definition.DisplayName, $_.Exception.Message)
+        }
+    }
+
+    if ($updated -eq 0) {
+        Write-WarnLine '没有任何订阅更新成功。必要时请重启 Mihomo 再试。'
+        return
+    }
+    Write-Info ("已触发 {0} 个订阅更新请求。" -f $updated)
 }
 
 function Open-SettingsFile {
@@ -1553,12 +1695,13 @@ function Show-Help {
     Write-Host '菜单说明：'
     Write-Host '  - 启动/停止/重启/状态：日常高频操作。'
     Write-Host '  - 切换默认启动模式：只改默认值，不会立刻重启。'
-    Write-Host '  - 节点管理：维护订阅和自建节点。'
+    Write-Host '  - 节点管理：维护订阅和自建节点，也可以立即刷新订阅。'
     Write-Host '  - 高级维护：低频操作，如临时模式启动、系统代理开关、面板更新、初始化。'
     Write-Host ''
     Write-Host '命令行动作：'
     Write-Host '  - pwsh -File scripts\mihomo-manager.ps1 -Action Start'
     Write-Host '  - pwsh -File scripts\mihomo-manager.ps1 -Action StartTun'
+    Write-Host '  - pwsh -File scripts\mihomo-manager.ps1 -Action RefreshProviders'
     Write-Host '  - pwsh -File scripts\mihomo-manager.ps1 -Action Status'
     Write-Host '  - pwsh -File scripts\mihomo-manager.ps1 -Action Help'
     Write-Host ''
@@ -1572,8 +1715,9 @@ function Show-NodeManagementHelp {
     Write-Title '节点管理帮助'
     Write-Host '订阅：'
     Write-Host '  - 适合机场订阅 URL。'
-    Write-Host '  - 可在列表里启用、停用、删除。'
+    Write-Host '  - 可在列表里启用、停用、删除、切换拉取代理。'
     Write-Host '  - 修改后不用手动生成配置，启动或检测时会自动处理。'
+    Write-Host '  - 如果 Mihomo 正在运行，可直接用“立即刷新订阅”触发更新。'
     Write-Host ''
     Write-Host '自建节点：'
     Write-Host '  - 文件位置：profiles\providers\personal.nodes.yaml'
@@ -1620,6 +1764,7 @@ function Show-Status {
     Write-Host ("默认启动模式：{0}" -f $(if ([string]$settings.app.startMode -eq 'tun') { 'TUN' } else { '代理' }))
     Write-Host ("控制器：{0}" -f $settings.app.externalController)
     Write-Host ("密码：{0}" -f $settings.app.secret)
+    Write-Host ("默认订阅拉取代理：{0}" -f [string]$settings.app.subscriptionProxy)
     Write-Host ("系统代理自动联动：{0}" -f $(if ([bool]$settings.app.systemProxyAuto) { '开启' } else { '关闭' }))
     Write-Host ("Windows 系统代理：{0}" -f $(if ($proxyState.Enabled) { '开启' } else { '关闭' }))
     if ($proxyState.Enabled) {
@@ -1833,7 +1978,10 @@ function Show-SubscriptionMenu {
         Write-Host '2. 新增订阅'
         Write-Host '3. 切换订阅启用状态'
         Write-Host '4. 删除订阅'
-        Write-Host '5. 用记事本打开 settings.json'
+        Write-Host '5. 修改订阅拉取方式'
+        Write-Host '6. 立即刷新订阅'
+        Write-Host '7. 设置默认拉取代理'
+        Write-Host '8. 用记事本打开 settings.json'
         Write-Host 'H. 帮助'
         Write-Host '0. 返回上一级'
         $choice = Read-Host '请选择'
@@ -1842,7 +1990,10 @@ function Show-SubscriptionMenu {
             '2' { Add-Subscription }
             '3' { Toggle-Subscription }
             '4' { Remove-Subscription }
-            '5' { Open-SettingsFile }
+            '5' { Edit-SubscriptionDownloadProxy }
+            '6' { Refresh-SubscriptionProviders }
+            '7' { Set-DefaultSubscriptionProxy }
+            '8' { Open-SettingsFile }
             'H' { Show-NodeManagementHelp }
             'h' { Show-NodeManagementHelp }
             '0' { return }
@@ -1977,5 +2128,6 @@ switch ($Action) {
     'ToggleSystemProxy' { Toggle-SystemProxy }
     'SetModeProxy' { Set-DefaultStartMode -Mode 'proxy' }
     'SetModeTun' { Set-DefaultStartMode -Mode 'tun' }
+    'RefreshProviders' { Refresh-SubscriptionProviders }
     default { Show-MainMenu }
 }

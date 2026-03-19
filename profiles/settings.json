@@ -20,7 +20,8 @@
     "tcpConcurrent": true,
     "healthCheckUrl": "https://www.gstatic.com/generate_204",
     "healthCheckInterval": 300,
-    "urlTestTolerance": 50
+    "urlTestTolerance": 50,
+    "subscriptionProxy": "DIRECT"
   },
   "dns": {
     "enable": true,
