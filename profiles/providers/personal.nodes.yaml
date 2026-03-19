@@ -1,0 +1,3 @@
+# 在这里追加你的个人节点，保持标准 Mihomo/Clash YAML 结构。
+# 菜单里的“追加 YAML 节点片段”会自动帮你缩进到 proxies 下。
+proxies: []
